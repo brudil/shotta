@@ -17,6 +17,15 @@ const PIXEL_STABLE_FRAMES = 2;
 const PIXEL_TOLERANCE = 0.001;
 /** Dev-server chatter (module requests, hot updates) that never goes quiet. */
 const DEV_SERVER_REQUESTS = /@vite|@fs|@ng|\.hot-update\./;
+/** How many of the latest finished requests the tracker remembers. */
+const FINISHED_KEPT = 200;
+/**
+ * When the network never went quiet only because short requests kept ending,
+ * those that ended in this last stretch of the settle are the ones to blame.
+ */
+const CHURN_WINDOW = 4 * NETWORK_QUIET;
+/** How many of them a reason names. */
+const CHURN_NAMED = 3;
 
 export interface NetworkTracker {
   quiet: () => boolean;
@@ -24,6 +33,8 @@ export interface NetworkTracker {
   changedAt: () => number;
   /** The URLs of the requests still in flight. */
   pending: () => string[];
+  /** The URLs of the requests that ended at or after `since`, a time in ms. */
+  finishedSince: (since: number) => string[];
   /**
    * Stop waiting for the requests that began before `since`, a time in ms. A
    * request that has outlasted a whole settle is a stream in all but name, and
@@ -42,6 +53,8 @@ export function trackNetwork(
 ): NetworkTracker {
   /** Each request in flight, and when it began. */
   const inflight = new Map<Request, number>();
+  /** The latest requests to end, and when, oldest first. */
+  const finished: { url: string; at: number }[] = [];
   let lastChange = Date.now();
   const ignored = (url: string): boolean =>
     DEV_SERVER_REQUESTS.test(url) ||
@@ -65,7 +78,10 @@ export function trackNetwork(
     }
   });
   const done = (req: Request): void => {
-    if (inflight.delete(req)) lastChange = Date.now();
+    if (!inflight.delete(req)) return;
+    lastChange = Date.now();
+    finished.push({ url: req.url(), at: lastChange });
+    if (finished.length > FINISHED_KEPT) finished.shift();
   };
   page.on('requestfinished', done);
   page.on('requestfailed', (req) => {
@@ -92,6 +108,8 @@ export function trackNetwork(
       inflight.size === 0 && Date.now() - lastChange >= NETWORK_QUIET,
     changedAt: () => lastChange,
     pending: () => [...inflight.keys()].map((req) => req.url()),
+    finishedSince: (since) =>
+      finished.filter(({ at }) => at >= since).map(({ url }) => url),
     abandon: (since) => {
       for (const [req, began] of inflight) {
         if (began < since) inflight.delete(req);
@@ -184,6 +202,41 @@ function briefUrl(url: string): string {
 }
 
 /**
+ * Name the requests that kept the network from going quiet without any one of
+ * them staying in flight: a poller, or telemetry sent in batches. Each is named
+ * as a project would write it in `ignoreRequests` — its path, and its host too
+ * when it is not the page's own — most frequent first. Null when there are none.
+ */
+export function describeChurn(urls: string[], pageUrl: string): string | null {
+  let origin: string | null = null;
+  try {
+    origin = new URL(pageUrl).origin;
+  } catch {}
+  const counts = new Map<string, number>();
+  for (const url of urls) {
+    let name = url;
+    try {
+      const parsed = new URL(url);
+      name =
+        parsed.origin === origin
+          ? parsed.pathname
+          : parsed.host + parsed.pathname;
+    } catch {}
+    counts.set(name, (counts.get(name) ?? 0) + 1);
+  }
+  if (counts.size === 0) return null;
+  const named = [...counts]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, CHURN_NAMED)
+    .map(([name, count]) => (count > 1 ? `${name} ×${count}` : name));
+  const more = counts.size > CHURN_NAMED ? ', …' : '';
+  return `requests that kept finishing: ${named.join(', ')}${more}`;
+}
+
+/** Nothing in flight, but the network's quiet window has not yet run out. */
+const JUST_FINISHED = 'a request that only just finished';
+
+/**
  * Wait for the network and the DOM to go quiet. Resolves null once they have,
  * or with what it was still waiting on if they never did: the flow carries on,
  * since a page that is busy forever can still be shot. `inert` says the step
@@ -239,8 +292,7 @@ export async function settle(
     const reasons: string[] = [];
     if (!network.quiet()) {
       const pending = network.pending();
-      if (pending.length === 0)
-        reasons.push('a request that only just finished');
+      if (pending.length === 0) reasons.push(JUST_FINISHED);
       for (const url of pending) reasons.push(`request ${briefUrl(url)}`);
     }
     if (typeof dom === 'string') reasons.push(dom);
@@ -250,6 +302,17 @@ export async function settle(
   // What has been in flight all this while has shown itself to be a stream:
   // the steps after this one do not wait for it again.
   network.abandon(began);
+  // Nothing was in flight, but something kept ending: say what, so it can be
+  // ignored. Being a new request each time, it is not abandoned, and every
+  // step after this one waits for it again.
+  const churn = waitingOn.indexOf(JUST_FINISHED);
+  if (churn !== -1) {
+    const named = describeChurn(
+      network.finishedSince(Date.now() - CHURN_WINDOW),
+      page.url(),
+    );
+    if (named !== null) waitingOn[churn] = named;
+  }
   return waitingOn;
 }
 

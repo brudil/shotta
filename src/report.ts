@@ -45,8 +45,10 @@ export interface UnsettledStep {
   /** The step as the log shows it. */
   action: string;
   /**
-   * What was still busy, e.g. `request /api/events?topic=all` or `aria-busy on
-   * div.table`. A request named here belongs in the config's `ignoreRequests`.
+   * What was still busy, e.g. `request /api/events?topic=all`, `aria-busy on
+   * div.table`, or `requests that kept finishing: /api/ping ×12` when no one
+   * request stayed in flight but short ones never stopped. A request named
+   * here belongs in the config's `ignoreRequests`.
    */
   waitingOn: string[];
 }
