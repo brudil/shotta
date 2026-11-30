@@ -153,6 +153,13 @@ without it; the log and the report's `unsettled` name what it was, and a request
 there belongs in `ignoreRequests`. Having outlasted one step, it is not waited for
 again in that pass.
 
+Short requests that never stop (a poller, telemetry sent in batches) hold a step the
+same way, if each starts less than half a second after the last ended. As each is a
+new request, every step waits for them again. The log names them as
+`requests that kept finishing`, by path, with the host when it is not the app's own,
+and how many times each ended in the last two seconds: those belong in
+`ignoreRequests` too.
+
 A shot of the page is of all of it, however the app scrolls. Where the document is
 one screen tall and a panel inside it does the scrolling, the viewport is made as
 tall as the panel's content for the screenshot and then put back, scroll positions

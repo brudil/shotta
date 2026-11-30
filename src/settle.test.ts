@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events';
 import type { Page, Request } from 'playwright';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { trackNetwork } from './settle.js';
+import { describeChurn, trackNetwork } from './settle.js';
 
 /** As much of a page as the tracker listens to. */
 class FakePage extends EventEmitter {
@@ -115,6 +115,20 @@ describe('trackNetwork', () => {
     expect(network.pending()).not.toContain('http://app.test/api/workspace');
   });
 
+  it('remembers what finished, and when', () => {
+    const network = track(['/api/ping']);
+    page.emit('requestfinished', page.request('http://app.test/api/items'));
+    vi.advanceTimersByTime(1_000);
+    const since = Date.now();
+    page.emit('requestfinished', page.request('http://app.test/ingest'));
+    page.emit('requestfinished', page.request('http://app.test/api/ping'));
+    const left = page.request('http://app.test/api/old');
+    network.abandon(Date.now() + 1);
+    page.emit('requestfinished', left);
+
+    expect(network.finishedSince(since)).toEqual(['http://app.test/ingest']);
+  });
+
   it('keeps the requests in flight across a navigation within the document', () => {
     const network = track();
     const first = page.request('http://app.test/', {
@@ -128,5 +142,35 @@ describe('trackNetwork', () => {
     page.arrive('http://app.test/items');
 
     expect(network.pending()).toEqual(['http://app.test/api/items']);
+  });
+});
+
+describe('describeChurn', () => {
+  it('names the requests that kept finishing, most frequent first', () => {
+    const urls = [
+      'http://app.test/api/items?page=2',
+      ...Array.from(
+        { length: 4 },
+        (_, i) => `https://eu.telemetry.io/e/?t=${i}`,
+      ),
+      'http://app.test/api/ping?n=1',
+      'http://app.test/api/ping?n=2',
+    ];
+
+    expect(describeChurn(urls, 'http://app.test/items')).toBe(
+      'requests that kept finishing: eu.telemetry.io/e/ ×4, /api/ping ×2, /api/items',
+    );
+  });
+
+  it('says there are more than it names', () => {
+    const urls = ['/a', '/b', '/c', '/d'].map((p) => `http://app.test${p}`);
+
+    expect(describeChurn(urls, 'http://app.test/')).toBe(
+      'requests that kept finishing: /a, /b, /c, …',
+    );
+  });
+
+  it('has nothing to say when nothing finished', () => {
+    expect(describeChurn([], 'http://app.test/')).toBeNull();
   });
 });
