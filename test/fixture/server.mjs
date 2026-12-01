@@ -7,7 +7,7 @@ import path from 'node:path';
 const root = path.join(import.meta.dirname, 'site');
 const port = Number(process.env.PORT);
 
-createServer(async (req, res) => {
+export const server = createServer(async (req, res) => {
   const url = new URL(req.url ?? '/', 'http://localhost');
   if (url.pathname === '/api/items') {
     // Slow enough that a shot taken without settling would miss the list.

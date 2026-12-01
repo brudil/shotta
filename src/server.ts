@@ -5,6 +5,7 @@ import { createServer } from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { toUrlPattern, urlWatcher } from './app-url.js';
 import type { ServerConfig } from './config.js';
 import type { KeeperOptions, ServerState } from './keeper.js';
 
@@ -65,6 +66,10 @@ function alive(pid: number): boolean {
   }
 }
 
+/** Why an app that was to say where it answers is still being waited for. */
+const unsaid = (pattern: RegExp): string =>
+  `did not say where it answers: nothing in its output matched server.url, ${pattern}`;
+
 /**
  * Start the app for this run alone, on a free port, and stop it afterwards.
  */
@@ -74,7 +79,13 @@ async function startOwn(
 ): Promise<RunningServer> {
   const port = await freePort();
   const command = server.command.replaceAll('{port}', String(port));
-  const baseUrl = server.url.replaceAll('{port}', String(port));
+  // A pattern means the command picks its own address, and its output says.
+  const pattern = server.url instanceof RegExp ? server.url : null;
+  const find = pattern === null ? null : urlWatcher(pattern);
+  let baseUrl =
+    typeof server.url === 'string'
+      ? server.url.replaceAll('{port}', String(port))
+      : null;
   log(`starting: ${command}`);
 
   // The command runs through a shell, so the app is a grandchild at best.
@@ -88,7 +99,9 @@ async function startOwn(
     env: { ...process.env, PORT: String(port) },
   });
   const tail: string[] = [];
+  let output = '';
   const remember = (chunk: Buffer): void => {
+    if (baseUrl === null) output += chunk.toString();
     tail.push(...chunk.toString().split('\n'));
     if (tail.length > 40) tail.splice(0, tail.length - 40);
   };
@@ -122,13 +135,24 @@ async function startOwn(
 
   const deadline = Date.now() + server.readyTimeout;
   while (!exited && Date.now() < deadline) {
-    if (await answers(baseUrl)) return { baseUrl, stop };
-    await sleep(250);
+    if (baseUrl === null && find !== null) {
+      baseUrl = find(output);
+      if (baseUrl !== null) log(`the app is at ${baseUrl}`);
+    }
+    if (baseUrl !== null && (await answers(baseUrl))) return { baseUrl, stop };
+    await sleep(baseUrl === null ? 100 : 250);
   }
-  const why = exited ? 'exited before answering' : 'did not answer';
+  let why: string;
+  if (baseUrl !== null) {
+    why = `${exited ? 'exited before answering' : 'did not answer'} on ${baseUrl}`;
+  } else if (exited || pattern === null) {
+    why = 'exited before saying where it answers';
+  } else {
+    why = unsaid(pattern);
+  }
   await stop();
   throw new Error(
-    `the app ${why} on ${baseUrl}\n--- output of: ${command} ---\n${tail.join('\n')}`,
+    `the app ${why}\n--- output of: ${command} ---\n${tail.join('\n')}`,
   );
 }
 
@@ -192,7 +216,7 @@ export async function ensureServer(
   const lockFile = path.join(outDir, LOCK_FILE);
   const logFile = path.join(outDir, LOG_FILE);
 
-  const use = async (state: ServerState): Promise<RunningServer> => {
+  const use = async (baseUrl: string): Promise<RunningServer> => {
     // The keeper reads the state file's age as how long the app has sat idle.
     const touch = async (): Promise<void> => {
       const now = new Date();
@@ -202,7 +226,7 @@ export async function ensureServer(
     const beat = setInterval(touch, Math.min(15_000, server.keepAlive / 3));
     beat.unref();
     return {
-      baseUrl: state.baseUrl,
+      baseUrl,
       stop: async () => {
         clearInterval(beat);
         await touch();
@@ -210,8 +234,13 @@ export async function ensureServer(
     };
   };
 
+  // Compared as text, so a pattern that reads the same is the same.
+  const url = String(server.url);
+  const pattern = server.url instanceof RegExp ? server.url : null;
   let keeper: number | null = null;
   let locked = false;
+  /** Whether the app this run is waiting on has an address yet. */
+  let said = pattern === null;
   const deadline = Date.now() + server.readyTimeout;
   try {
     while (Date.now() < deadline) {
@@ -219,15 +248,24 @@ export async function ensureServer(
       if (state !== null) {
         if (!alive(state.keeper)) {
           await rm(stateFile, { force: true });
-        } else if (state.template !== server.command || state.cwd !== cwd) {
-          log('restarting the app: its command has changed');
+        } else if (
+          state.template !== server.command ||
+          state.cwd !== cwd ||
+          state.url !== url
+        ) {
+          log('restarting the app: its command or url has changed');
           await stopKeeper(state.keeper);
           await rm(stateFile, { force: true });
+        } else if (state.baseUrl === null) {
+          // Up, perhaps, but yet to say where.
+          await sleep(100);
         } else if (await answers(state.baseUrl)) {
           if (keeper === null) log(`using the app at ${state.baseUrl}`);
-          return await use(state);
+          else if (pattern !== null) log(`the app is at ${state.baseUrl}`);
+          return await use(state.baseUrl);
         } else {
           // Coming up, for us or for a run alongside.
+          said = true;
           await sleep(250);
         }
         continue;
@@ -255,7 +293,12 @@ export async function ensureServer(
         command: server.command.replaceAll('{port}', String(port)),
         cwd,
         port,
-        baseUrl: server.url.replaceAll('{port}', String(port)),
+        url,
+        baseUrl:
+          typeof server.url === 'string'
+            ? server.url.replaceAll('{port}', String(port))
+            : null,
+        urlPattern: pattern === null ? null : toUrlPattern(pattern),
         keepAlive: server.keepAlive,
       };
       log(`starting: ${options.command}`);
@@ -272,8 +315,12 @@ export async function ensureServer(
       if (keeper === null) throw new Error('could not start the app');
     }
     if (keeper !== null) await stopKeeper(keeper);
+    const why =
+      said || pattern === null
+        ? `did not answer within ${server.readyTimeout}ms`
+        : `${unsaid(pattern)} (within ${server.readyTimeout}ms)`;
     throw new Error(
-      `the app did not answer within ${server.readyTimeout}ms\n--- output of: ${server.command} ---\n${await logTail(logFile)}`,
+      `the app ${why}\n--- output of: ${server.command} ---\n${await logTail(logFile)}`,
     );
   } finally {
     if (locked) await rm(lockFile, { force: true });

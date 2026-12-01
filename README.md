@@ -303,10 +303,28 @@ that profile fails at step `0`.
 `server.command` is run in a shell with `{port}` replaced by a free port (also exported
 as `PORT`); `server.url` (default `http://localhost:{port}`) is where it answers.
 
+A command that picks its own address — a script that starts the app on a port known
+only to itself — says where it is in its output, and `server.url` is then a regular
+expression that finds it there:
+
+```ts
+server: { command: './scripts/dev.sh', url: /listening on (\S+)/ },
+```
+
+The first capture group is the URL, or the whole match when the pattern has no group;
+a match that is only digits is a port on `localhost`, and one that is neither is
+passed over for the next. So `/"url":\s*"([^"]+)"/` reads a line of JSON such as
+`{"url": "http://localhost:4123"}`, and `/https?:\/\/\S+/` a command that prints its
+URL and nothing else. Standard output and standard error are both searched, and
+`shotta` then waits for the URL to answer as it does for any other. `{port}` and
+`PORT` are still there for a command that wants them. A regular expression needs a
+`.ts` or `.js` config.
+
 The app is then **left running** for `server.keepAlive` ms after its last use (default
 ten minutes), so the next run — or several at once — skip the startup. A run uses the
 app an earlier one left up only if `shotta` started it, for this project, with the
-command still configured; otherwise it is restarted. `shotta stop` stops it now.
+command and `url` still configured; otherwise it is restarted. `shotta stop` stops it
+now.
 Its output goes to `.shotta/server.log`.
 
 This assumes the app picks up source changes by itself, as a dev server does. For one

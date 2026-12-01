@@ -27,8 +27,15 @@ export interface ServerConfig {
    * which is also exported to the command as `PORT`.
    */
   command: string;
-  /** Where the app answers once it is up. Default `http://localhost:{port}`. */
-  url?: string;
+  /**
+   * Where the app answers once it is up. Default `http://localhost:{port}`.
+   *
+   * For a command that picks its own address, a regular expression instead:
+   * it is matched against the command's output, and its first capture group
+   * (or the whole match, without one) is the URL. A match that is only digits
+   * is a port on localhost.
+   */
+  url?: string | RegExp;
   /** How long to wait for it to answer, in ms. Default 180000. */
   readyTimeout?: number;
   /**
@@ -452,6 +459,16 @@ export function resolveConfig({
 
   if (file?.server !== undefined && !file.server.command) {
     throw new Error('server needs a command');
+  }
+  const url = file?.server?.url;
+  if (
+    url !== undefined &&
+    typeof url !== 'string' &&
+    !(url instanceof RegExp)
+  ) {
+    throw new Error(
+      'server.url is a URL, or a regular expression that finds one in the output of the command',
+    );
   }
 
   return {
