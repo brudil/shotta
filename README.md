@@ -331,6 +331,15 @@ This assumes the app picks up source changes by itself, as a dev server does. Fo
 that does not (a static build, say), set `keepAlive: 0`: the app is then started and
 stopped with every run.
 
+A command that **exits `0`** is taken to have started the app and left it to something
+else — a process manager, a container, a workspace tool that ends what it starts —
+so its exit is no crash. `shotta` waits for the URL to answer as usual, and then
+neither keeps the app up nor stops it: `keepAlive` has no say, and `shotta stop` has
+nothing to stop. The command is run again by every run, so it has to be one that
+gives back the app already up, as `docker compose up -d` does. With a pattern for
+`server.url`, it must have printed the URL by the time it exits. Any other exit is
+the app failing to start.
+
 To run against an app you already have up, give its URL: `--base-url <url>` on the
 command line, or `baseUrl` in the config. `shotta` then manages no process at all — it
 starts nothing, and neither uses nor stops an app it left up earlier — and exits `2`

@@ -5,7 +5,7 @@ import { createServer } from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { toUrlPattern, urlWatcher } from './app-url.js';
+import { announcedUrl, toUrlPattern, urlWatcher } from './app-url.js';
 import type { ServerConfig } from './config.js';
 import type { KeeperOptions, ServerState } from './keeper.js';
 
@@ -70,13 +70,25 @@ function alive(pid: number): boolean {
 const unsaid = (pattern: RegExp): string =>
   `did not say where it answers: nothing in its output matched server.url, ${pattern}`;
 
+interface OwnServer extends RunningServer {
+  /**
+   * Whether the command has exited 0 with the app up: it started the app and
+   * left it to something else, which is then what ends it.
+   */
+  left: () => boolean;
+}
+
 /**
  * Start the app for this run alone, on a free port, and stop it afterwards.
+ *
+ * A command that exits 0 is not the app but what started it (a process
+ * manager, a container, a workspace tool), so its exit is no crash: the app is
+ * waited for all the same, and is not this run's to stop.
  */
 async function startOwn(
   server: Required<ServerConfig>,
   { cwd, log }: { cwd: string; log: (msg: string) => void },
-): Promise<RunningServer> {
+): Promise<OwnServer> {
   const port = await freePort();
   const command = server.command.replaceAll('{port}', String(port));
   // A pattern means the command picks its own address, and its output says.
@@ -107,13 +119,20 @@ async function startOwn(
   };
   child.stdout?.on('data', remember);
   child.stderr?.on('data', remember);
-  let exited = false;
-  child.on('exit', () => {
-    exited = true;
+  const ended = { exited: false, code: null as number | null, closed: false };
+  child.on('exit', (code) => {
+    ended.exited = true;
+    ended.code = code;
   });
+  // After `exit`, once nothing holds its output open: it has said all it will.
+  child.on('close', () => {
+    ended.closed = true;
+  });
+  const left = (): boolean => ended.exited && ended.code === 0;
+  const crashed = (): boolean => ended.exited && ended.code !== 0;
 
   const kill = (signal: NodeJS.Signals): void => {
-    if (exited || child.pid === undefined) return;
+    if (ended.exited || child.pid === undefined) return;
     try {
       if (group) process.kill(-child.pid, signal);
       else execFile('taskkill', ['/pid', String(child.pid), '/T', '/F']);
@@ -127,26 +146,33 @@ async function startOwn(
 
   const stop = async (): Promise<void> => {
     process.off('exit', onExit);
-    if (exited) return;
+    if (ended.exited) return;
     kill('SIGTERM');
     await sleep(500);
     kill('SIGKILL');
   };
 
   const deadline = Date.now() + server.readyTimeout;
-  while (!exited && Date.now() < deadline) {
-    if (baseUrl === null && find !== null) {
-      baseUrl = find(output);
+  while (!crashed() && Date.now() < deadline) {
+    if (baseUrl === null && pattern !== null && find !== null) {
+      baseUrl = ended.closed
+        ? announcedUrl(output, pattern, true)
+        : find(output);
       if (baseUrl !== null) log(`the app is at ${baseUrl}`);
+      else if (ended.closed) break;
     }
-    if (baseUrl !== null && (await answers(baseUrl))) return { baseUrl, stop };
+    if (baseUrl !== null && (await answers(baseUrl))) {
+      return { baseUrl, stop, left };
+    }
     await sleep(baseUrl === null ? 100 : 250);
   }
   let why: string;
   if (baseUrl !== null) {
-    why = `${exited ? 'exited before answering' : 'did not answer'} on ${baseUrl}`;
-  } else if (exited || pattern === null) {
+    why = `${crashed() ? 'exited before answering' : 'did not answer'} on ${baseUrl}`;
+  } else if (crashed() || pattern === null) {
     why = 'exited before saying where it answers';
+  } else if (left()) {
+    why = `exited without saying where it answers: nothing in its output matched server.url, ${pattern}`;
   } else {
     why = unsaid(pattern);
   }
@@ -234,6 +260,27 @@ export async function ensureServer(
     };
   };
 
+  /**
+   * For a command known to start the app and leave: there is no process to
+   * keep up, so every run runs the command itself, as with `keepAlive: 0`.
+   */
+  const runItself = async (): Promise<RunningServer> => {
+    const own = await startOwn(server, { cwd, log });
+    return {
+      baseUrl: own.baseUrl,
+      stop: async () => {
+        const stayed = !own.left();
+        await own.stop();
+        // It was the app this time, so its exit was a one-off: forget it, and
+        // the next run keeps the app up again. Only what says so is removed:
+        // by now the file may be another run's.
+        if (stayed && (await readState(stateFile))?.launcher === true) {
+          await rm(stateFile, { force: true });
+        }
+      },
+    };
+  };
+
   // Compared as text, so a pattern that reads the same is the same.
   const url = String(server.url);
   const pattern = server.url instanceof RegExp ? server.url : null;
@@ -246,13 +293,22 @@ export async function ensureServer(
     while (Date.now() < deadline) {
       const state = await readState(stateFile);
       if (state !== null) {
-        if (!alive(state.keeper)) {
+        const same =
+          state.template === server.command &&
+          state.cwd === cwd &&
+          state.url === url;
+        if (state.launcher === true) {
+          // No keeper is behind this one: its pid may be anyone's by now.
+          if (same) {
+            if (keeper !== null) {
+              log('the command started the app and exited: every run runs it');
+            }
+            return await runItself();
+          }
           await rm(stateFile, { force: true });
-        } else if (
-          state.template !== server.command ||
-          state.cwd !== cwd ||
-          state.url !== url
-        ) {
+        } else if (!alive(state.keeper)) {
+          await rm(stateFile, { force: true });
+        } else if (!same) {
           log('restarting the app: its command or url has changed');
           await stopKeeper(state.keeper);
           await rm(stateFile, { force: true });
@@ -335,6 +391,11 @@ export async function stopServer(outDir: string): Promise<boolean> {
   const stateFile = path.join(outDir, STATE_FILE);
   const state = await readState(stateFile);
   if (state === null) return false;
+  if (state.launcher === true) {
+    // The app is its launcher's to stop, and no keeper is behind the file.
+    await rm(stateFile, { force: true });
+    return false;
+  }
   const was = alive(state.keeper);
   await stopKeeper(state.keeper);
   await rm(stateFile, { force: true });
