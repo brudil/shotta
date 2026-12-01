@@ -54,6 +54,9 @@ Things that are easy to get wrong:
   a `requestfinished` nor a `requestfailed`. `trackNetwork` in `src/settle.ts` drops a
   replaced document's requests for that reason, and must still tell a new document
   from a `pushState`, whose requests are the app's own data.
+- The server command's process is not always the app. One that exits 0 started the app
+  and left (`left` in `startOwn`; `launcher` in `server.json`): there is then no keeper,
+  nothing to stop, and a pid in the state file that must never be signalled.
 - Nothing here may assume a single-page app: a click can be a full navigation, which
   tears down the document mid-step (see `acrossNavigation` in `src/settle.ts`).
 - Timing constants in `settle.ts`, `steps.ts` and `recorder.ts` were tuned against real

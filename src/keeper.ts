@@ -41,6 +41,12 @@ export interface ServerState {
   /** Null until an app that picks its own address has said where it answers. */
   baseUrl: string | null;
   startedAt: string;
+  /**
+   * The command exited 0: it started the app and left it to something else.
+   * There is then no keeper and nothing kept up, and the file only tells the
+   * runs to come to run the command themselves.
+   */
+  launcher?: boolean;
 }
 
 const options: KeeperOptions = JSON.parse(process.argv[2] ?? '');
@@ -103,7 +109,17 @@ function stop(): void {
   }, 500);
 }
 
-child.on('exit', stop);
+child.on('exit', (code) => {
+  // Exiting 0 unasked, the command was not the app but what started it. That
+  // leaves nothing here to keep up or to stop, so say so and go.
+  if (code === 0 && !stopping && mine()) {
+    state.launcher = true;
+    state.baseUrl = null;
+    writeState();
+    process.exit(0);
+  }
+  stop();
+});
 process.on('SIGTERM', stop);
 process.on('SIGINT', stop);
 

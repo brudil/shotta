@@ -48,7 +48,11 @@ beforeAll(() => {
   rmSync(path.join(fixture, '.shotta'), { recursive: true, force: true });
   rmSync(path.join(fixture, '.shotta-idle'), { recursive: true, force: true });
   rmSync(path.join(fixture, '.shotta-url'), { recursive: true, force: true });
-  for (const dir of ['.shotta-json-url', '.shotta-bare-url']) {
+  for (const dir of [
+    '.shotta-json-url',
+    '.shotta-bare-url',
+    '.shotta-launch',
+  ]) {
     rmSync(path.join(fixture, dir), { recursive: true, force: true });
   }
   rmSync(path.join(fixture, '.shotta-exported'), {
@@ -572,6 +576,37 @@ describe('the app server', () => {
     expect(stderr).toContain(`the app is at ${at}`);
     // Started for this run alone, so stopped with it.
     await expect(fetch(at)).rejects.toThrow();
+  });
+
+  it('is left to its command, when that starts it and exits', async () => {
+    const dir = path.join(fixture, '.shotta-launch');
+    const launched = (): Outcome =>
+      shots('crashed@desktop', '--json', '--config', 'launch.config.ts');
+    const learned = 'the command started the app and exited';
+    let app: { url: string; pid: number } | null = null;
+    try {
+      const first = launched();
+      app = JSON.parse(readFileSync(path.join(dir, 'app.json'), 'utf8'));
+      const second = launched();
+
+      // Its exit was no crash: both runs went where the command said.
+      expect(origin(JSON.parse(first.stdout))).toBe(app?.url);
+      expect(origin(JSON.parse(second.stdout))).toBe(app?.url);
+      // Whichever run found out there is nothing to keep up, it was not the
+      // second: by then it was written down.
+      expect(second.stderr).not.toContain(learned);
+      expect(
+        JSON.parse(readFileSync(path.join(dir, 'server.json'), 'utf8'))
+          .launcher,
+      ).toBe(true);
+      // And the app is not shotta's to stop, after a run or when asked.
+      expect(shots('stop', '--config', 'launch.config.ts').stdout).toContain(
+        'no app was running',
+      );
+      expect((await fetch(app?.url ?? '')).ok).toBe(true);
+    } finally {
+      if (app !== null) process.kill(app.pid);
+    }
   });
 
   it('says so when the command never says where the app is', () => {
