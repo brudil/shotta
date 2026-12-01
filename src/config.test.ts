@@ -222,6 +222,18 @@ describe('resolveConfig', () => {
     });
   });
 
+  it('takes a pattern for where the app answers, and nothing stranger', () => {
+    const url = (value: unknown) =>
+      resolveConfig({
+        file: { server: { command: 'dev', url: value as never } },
+        cli: {},
+        knownDevices: KNOWN_DEVICES,
+      }).server?.url;
+
+    expect(url(/listening on (\S+)/)).toEqual(/listening on (\S+)/);
+    expect(() => url(4123)).toThrow(/server.url is a URL, or a regular/);
+  });
+
   it('lets a base URL from the command line win over the file', () => {
     const resolved = resolveConfig({
       file: { baseUrl: 'http://localhost:4200' },

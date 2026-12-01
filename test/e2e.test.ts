@@ -48,6 +48,9 @@ beforeAll(() => {
   rmSync(path.join(fixture, '.shotta'), { recursive: true, force: true });
   rmSync(path.join(fixture, '.shotta-idle'), { recursive: true, force: true });
   rmSync(path.join(fixture, '.shotta-url'), { recursive: true, force: true });
+  for (const dir of ['.shotta-json-url', '.shotta-bare-url']) {
+    rmSync(path.join(fixture, dir), { recursive: true, force: true });
+  }
   rmSync(path.join(fixture, '.shotta-exported'), {
     recursive: true,
     force: true,
@@ -58,6 +61,7 @@ beforeAll(() => {
 afterAll(() => {
   shots('stop');
   shots('stop', '--config', 'idle.config.ts');
+  shots('stop', '--config', 'json-url.config.ts');
 });
 
 describe('shotta list', () => {
@@ -533,6 +537,53 @@ describe('the app server', () => {
     expect(() => process.kill(keeper, 0)).toThrow();
     // And it is no longer answering.
     await expect(fetch(origin(first))).rejects.toThrow();
+  });
+
+  it('is found where its command says it is, in a line of JSON', () => {
+    const state = path.join(fixture, '.shotta-json-url', 'server.json');
+    const first = shots(
+      'crashed@desktop',
+      '--json',
+      '--config',
+      'json-url.config.ts',
+    );
+    const at = origin(JSON.parse(first.stdout));
+    const second = crashed('--config', 'json-url.config.ts');
+
+    // The command took no port from shotta: the one it chose is the one used.
+    expect(first.stderr).toContain(`the app is at ${at}`);
+    expect(JSON.parse(readFileSync(state, 'utf8')).baseUrl).toBe(at);
+    // And the app is kept up for the next run like any other.
+    expect(origin(second)).toBe(at);
+    expect(shots('stop', '--config', 'json-url.config.ts').stdout).toContain(
+      'stopped the app',
+    );
+  });
+
+  it('is found when its command prints its URL and nothing else', async () => {
+    const { stdout, stderr } = shots(
+      'crashed@desktop',
+      '--json',
+      '--config',
+      'bare-url.config.ts',
+    );
+    const at = origin(JSON.parse(stdout));
+
+    expect(stderr).toContain(`the app is at ${at}`);
+    // Started for this run alone, so stopped with it.
+    await expect(fetch(at)).rejects.toThrow();
+  });
+
+  it('says so when the command never says where the app is', () => {
+    const { status, stderr } = shots(
+      'crashed@desktop',
+      '--config',
+      'unsaid-url.config.ts',
+    );
+
+    expect(status).toBe(2);
+    expect(stderr).toContain('did not say where it answers');
+    expect(stderr).toContain('/listening on (\\S+)/');
   });
 });
 

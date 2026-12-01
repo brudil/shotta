@@ -12,6 +12,8 @@ import {
   writeFileSync,
 } from 'node:fs';
 
+import { fromUrlPattern, type UrlPattern, urlWatcher } from './app-url.js';
+
 export interface KeeperOptions {
   stateFile: string;
   logFile: string;
@@ -20,7 +22,12 @@ export interface KeeperOptions {
   command: string;
   cwd: string;
   port: number;
-  baseUrl: string;
+  /** `server.url` as configured, as text: what a later run compares against. */
+  url: string;
+  /** Where the app answers, or null when its output is to say. */
+  baseUrl: string | null;
+  /** What finds the URL in the app's output, when `baseUrl` is null. */
+  urlPattern: UrlPattern | null;
   keepAlive: number;
 }
 
@@ -29,7 +36,10 @@ export interface ServerState {
   keeper: number;
   template: string;
   cwd: string;
-  baseUrl: string;
+  /** `server.url` as it was configured when the app was started, as text. */
+  url: string;
+  /** Null until an app that picks its own address has said where it answers. */
+  baseUrl: string | null;
   startedAt: string;
 }
 
@@ -51,10 +61,13 @@ const state: ServerState = {
   keeper: process.pid,
   template: options.template,
   cwd: options.cwd,
+  url: options.url,
   baseUrl: options.baseUrl,
   startedAt: new Date().toISOString(),
 };
-writeFileSync(options.stateFile, `${JSON.stringify(state, null, 2)}\n`);
+const writeState = (): void =>
+  writeFileSync(options.stateFile, `${JSON.stringify(state, null, 2)}\n`);
+writeState();
 
 /** The state file still names this keeper: nobody has replaced it. */
 function mine(): boolean {
@@ -93,6 +106,25 @@ function stop(): void {
 child.on('exit', stop);
 process.on('SIGTERM', stop);
 process.on('SIGINT', stop);
+
+// An app that picks its own address says so in its output, which is in the
+// log. The runs waiting for it see the URL once it is in the state file.
+if (options.urlPattern !== null) {
+  const find = urlWatcher(fromUrlPattern(options.urlPattern));
+  const watch = setInterval(() => {
+    let url: string | null = null;
+    try {
+      url = find(readFileSync(options.logFile, 'utf8'));
+    } catch {
+      // not there to read: nothing said yet
+    }
+    if (url === null) return;
+    clearInterval(watch);
+    if (stopping || !mine()) return;
+    state.baseUrl = url;
+    writeState();
+  }, 100);
+}
 
 // Every run touches the state file while it is using the app, so the file's
 // age is how long the app has sat idle.

@@ -29,6 +29,8 @@ Layout:
   detached process that owns a kept-alive app and stops it once it has sat idle; a
   change there needs the two server tests in `test/e2e.test.ts` to still pass, and no
   `server.mjs` process left behind after the suite.
+- `src/app-url.ts` — finding the app's URL in its command's output, when `server.url`
+  is a pattern. Pure; used by both `server.ts` and the keeper, which reads the log.
 - `src/storyboard.ts` — the per-step contact sheet, laid out by the browser itself.
 - `src/tiles.ts` — cutting tall shots into pieces for `--agent`.
 - `src/encode.ts` — writing an export as WebP or JPEG, in the browser.
